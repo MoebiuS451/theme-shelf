@@ -202,6 +202,35 @@ test('a pick turns the other theme off and installs the chosen one again', async
   await ui.unmount()
 })
 
+test('a pick reads what is on first: a theme another session turned on since is turned off too', async ($, on) => {
+  const listed = [
+    { id: 'aurora-curtains-theme@aurora-curtains-theme', scope: 'user', enabled: true, readFromFolder: '/p/aurora' },
+    { id: 'taiwan-magpie-theme@taiwan-magpie-theme', scope: 'user', enabled: false, installPath: '/p/magpie' },
+    { id: 'theme-shelf@theme-shelf', scope: 'user', enabled: true, readFromFolder: '/p/self' },
+  ]
+  const w = await world($, on, listed)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'shelf' })
+  // the band still shows aurora alone; another session's shelf turns the magpie on meanwhile
+  listed[1]!.enabled = true
+  await ui.press({ key: 'switch-aurora-curtains-theme@aurora-curtains-theme' })
+  expect(w.ran).toContain(`${EXE} plugin disable taiwan-magpie-theme@taiwan-magpie-theme --scope user`)
+  expect(w.ran).toContain(`${EXE} plugin install aurora-curtains-theme@aurora-curtains-theme --scope user`)
+  await ui.unmount()
+})
+
+test('picking the theme that alone is on turns it off and on again, for a reload that draws it', async ($, on) => {
+  const w = await world($, on)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'shelf' })
+  await ui.press({ key: 'switch-aurora-curtains-theme@aurora-curtains-theme' })
+  const off = w.ran.indexOf(`${EXE} plugin disable aurora-curtains-theme@aurora-curtains-theme --scope user`)
+  const again = w.ran.indexOf(`${EXE} plugin install aurora-curtains-theme@aurora-curtains-theme --scope user`)
+  expect(off).toBeGreaterThan(-1)
+  expect(again).toBeGreaterThan(off)
+  await ui.unmount()
+})
+
 test('Off turns every theme off and installs this plugin again for the reload', async ($, on) => {
   const w = await world($, on)
   const ui = await $.ui.mount(BAND)

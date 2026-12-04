@@ -24,7 +24,7 @@ Claude Code Desktop has no `/reload-plugins` for a running session, but it reloa
 2. `claude plugin install` for the one you picked (same version; its settings are kept),
 3. the app reloads the session's plugins, and the theme you picked draws itself as it does when a session starts.
 
-**Off** disables every theme plugin and installs Theme Shelf itself again, for the same reload. Nothing needs the themes' cooperation: no theme has to offer a command for this.
+**Off** disables every theme plugin and installs Theme Shelf itself again, for the same reload. Picking the theme that is already on turns it off and on again, to draw it afresh. Each switch reads what is on first, so a theme another session turned on is turned off too. Nothing needs the themes' cooperation: no theme has to offer a command for this.
 
 A theme plugin is one the catalog lists, or one whose hooks call `theme.set`. For a theme of several scenes (such as Anthropic's Theme Examples), **Use** on a scene runs that theme's own command, such as `/custom-theme koi-mosaic`, once the plugin is on and its command is listed.
 
@@ -38,6 +38,7 @@ The app draws no picture from another address, so the pane draws each preview fr
 - An entry is offered only when its install steps hold nothing but a marketplace source, a plugin id or a scene name; a scene command runs only when the theme's own plugin lists it.
 - Network: the catalog (buildwithclaude.com's public `themes.json`, read once a day and kept for offline use) and the previews of the cards you look at.
 - It never calls the model and never reads your conversation or your files. A short log of the last 200 steps is kept in the plugin's own store, for when a switch does not happen.
+- A theme loaded as a dev mod or with `--plugin-dir` is not an installed plugin: the shelf cannot turn it off, and the session that loads it keeps drawing it.
 - A switcher that draws themes itself, such as VibeSwitch or Backdrop Picker, counts as a theme here: picking another theme turns it off, and picking it turns it back on.
 
 Tested in the Claude desktop app on Windows 11.
@@ -56,6 +57,8 @@ Tested in the Claude desktop app on Windows 11.
 原理：桌面版不能在對話中 `/reload-plugins`，但只要某個外掛的安裝內容改變，app 幾秒後就會重新載入這個對話的外掛；對已安裝的主題再安裝一次（版本不變、設定保留）就會觸發，而且會順便啟用它。
 
 預覽：app 不畫外部網址的圖，所以外掛自己把預覽圖抓下來：SVG 和小張圖照原樣（小張 GIF 會動），大張的 PNG、GIF 由外掛自己縮成第一格的靜態小圖；卡片上的 **Preview ↗** 可以看原圖。
+
+每次切換前會先重新讀一次開著哪些主題，別的對話開的主題也會一起關掉。用開發模式（dev mod、--plugin-dir）載入的主題不是安裝的外掛，書架關不掉它，那個對話會一直畫它。
 
 它會執行的只有 `claude plugin` 的 list、disable、install、marketplace add；不呼叫模型，不讀對話或檔案。
 

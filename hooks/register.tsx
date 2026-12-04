@@ -214,18 +214,26 @@ async function runScene($: EngineInterface, st: Show) {
   }
 }
 
-async function switchTo($: EngineInterface, st: Show, target: Theme | null, scene?: string) {
+async function switchTo($: EngineInterface, st: Show, picked: Theme | null, scene?: string) {
   if (st.busy) {
     return
   }
   st.busy = true
   st.isOpen = false
-  st.note = target ? `Switching to ${target.label}...` : 'Turning themes off...'
+  st.note = picked ? `Switching to ${picked.label}...` : 'Turning themes off...'
   $.ui.invalidate('ui.render')
-  await log($, `--- switch to ${target?.id ?? 'none'}${scene ? ` /${scene}` : ''}`)
+  await log($, `--- switch to ${picked?.id ?? 'none'}${scene ? ` /${scene}` : ''}`)
 
+  // what is on now, not what this session saw last: another session's shelf, or a theme's own command, may have
+  // turned a theme on since, and a theme left on draws over the one picked
+  await scan($, st)
+  const target = picked ? (st.themes.find(t => t.id === picked.id) ?? picked) : null
   const isAlone = target?.enabled === true && st.themes.every(t => t.id === target.id || !t.enabled)
   let ok = true
+  if (target && !scene && isAlone) {
+    // already the only one on: installing it again changes nothing, so it goes off first for a reload that draws it
+    await run($, ['plugin', 'disable', target.id, '--scope', target.scope])
+  }
   if (target && scene && isAlone) {
     // the plugin is the one drawing: its own command picks the scene, no reload needed
     sceneLater(st, target.id, scene, await $.clock.now())
@@ -272,6 +280,7 @@ async function install($: EngineInterface, st: Show, entry: Entry) {
   $.ui.invalidate('ui.render')
   await log($, `--- install ${entry.slug} (${entry.pluginId})`)
 
+  await scan($, st)
   await others($, st, entry.pluginId)
   let ok = true
   for (const step of entry.steps) {
