@@ -1,0 +1,616 @@
+import type { EngineInterface, Register } from 'claude-code'
+
+import { CATALOG_URL, SITE, cut, nameOf, parseCatalog } from './catalog'
+import type { Entry } from './catalog'
+import { thumbnail } from './thumb'
+
+// Theme Shelf: keeps one desktop theme on at a time and switches between them in the same session.
+//
+// Above the prompt, a "Themes" button opens the installed theme plugins; a pick turns every other theme plugin off and
+// installs the chosen one again. The app has no /reload-plugins for a session, but it reloads the session's plugins
+// some seconds after an install changes, and installing an installed plugin turns it on: so the chosen theme loads
+// and draws itself, its settings kept. "Off" turns them all off and installs this plugin again, for the same reload.
+// "Browse" opens a pane with the themes of buildwithclaude.com: previews, and an Install that asks first.
+
+type Theme = { id: string; label: string; scope: string; enabled: boolean }
+type Preview = { kind: 'loading' } | { kind: 'svg'; source: string; isRemote: boolean } | { kind: 'none' }
+type Filter = 'all' | 'installed'
+type Show = {
+  themes: Theme[]
+  self?: { id: string; scope: string }
+  catalog: Entry[]
+  catalogNote: string
+  note: string
+  busy: boolean
+  isOpen: boolean
+  page: number
+  query: string
+  filter: Filter
+  confirm?: string
+  previews: Record<string, Preview>
+  scene?: { pluginId: string; command: string; args: string; at: number }
+}
+type Listed = { id?: string; scope?: string; enabled?: boolean; installPath?: string; readFromFolder?: string }
+type Ran = { exitCode: number | null; stdout: string; stderr: string }
+
+const SELF = 'theme-shelf'
+const PANE = 'theme-shelf'
+const PER_PAGE = 6
+const DAY = 24 * 60 * 60 * 1000
+// The biggest picture drawn from its own bytes: an Svg holds 131072 characters, base64 is 4 for 3.
+const MAX_BYTES = 96000
+
+const brief = (text: string | undefined, room = 300) => (text ?? '').replace(/\s+/g, ' ').trim().slice(0, room)
+
+// The last 200 steps, in this plugin's own store, to read back when something did not switch.
+async function log($: EngineInterface, line: string) {
+  try {
+    const at = new Date(await $.clock.now()).toISOString()
+    const old = ((await $.store.get('log')) as string[] | undefined) ?? []
+    await $.store.set('log', [...old, `${at} ${line}`].slice(-200))
+  } catch {
+    // the log never stops what it records
+  }
+}
+
+// The app's own Claude Code where it says where that is, else the shell's.
+async function cli($: EngineInterface, args: string[]): Promise<Ran> {
+  const exe = await $.env.get('CLAUDE_CODE_EXECPATH')
+  const tries = exe ? [[exe]] : [['claude'], ['cmd.exe', '/d', '/c', 'claude']]
+  let last: unknown
+  for (const base of tries) {
+    try {
+      return await $.process.run([...base, ...args], { timeoutMs: 180000 })
+    } catch (err) {
+      last = err
+    }
+  }
+  return { exitCode: null, stdout: '', stderr: `could not start claude: ${String(last)}` }
+}
+
+async function run($: EngineInterface, args: string[]) {
+  const r = await cli($, args)
+  await log($, `${args.join(' ')}: exit ${r.exitCode} ${brief(r.stdout || r.stderr)}`)
+  return r
+}
+
+async function isTheme($: EngineInterface, p: Listed, catalog: readonly Entry[]) {
+  if (catalog.some(e => e.pluginId === p.id)) {
+    return true
+  }
+  const dir = p.readFromFolder ?? p.installPath
+  if (dir) {
+    try {
+      const hooks = JSON.parse(await $.fs.read(`${dir}/hooks/hooks.json`)) as { modules?: string[] }
+      for (const m of hooks.modules ?? []) {
+        const source = await $.fs.read(`${dir}/hooks/${m.replace(/^\.\//, '')}`)
+        if (/\$\.theme\.set\(/.test(source)) {
+          return true
+        }
+      }
+      return false
+    } catch {
+      // no hooks.json where it usually is: judge by the name
+    }
+  }
+  return /-theme$|backdrop|scene/i.test((p.id ?? '').split('@')[0]!)
+}
+
+async function scan($: EngineInterface, st: Show) {
+  const r = await cli($, ['plugin', 'list', '--json'])
+  const at = r.stdout.indexOf('[')
+  if (r.exitCode !== 0 || at < 0) {
+    st.note = `Could not list plugins: ${brief(r.stderr || r.stdout, 120)}`
+    await log($, `list failed: exit ${r.exitCode} ${brief(r.stderr || r.stdout)}`)
+    $.ui.invalidate('ui.render')
+    return
+  }
+  const found: Theme[] = []
+  for (const p of JSON.parse(r.stdout.slice(at)) as Listed[]) {
+    if (!p.id) {
+      continue
+    }
+    if (p.id.split('@')[0] === SELF) {
+      st.self = { id: p.id, scope: p.scope ?? 'user' }
+      continue
+    }
+    if (await isTheme($, p, st.catalog)) {
+      found.push({ id: p.id, label: nameOf(p.id, st.catalog), scope: p.scope ?? 'user', enabled: p.enabled === true })
+    }
+  }
+  st.themes = found
+  await log($, `found ${found.length} themes: ${found.map(t => `${t.id}${t.enabled ? ' (on)' : ''}`).join(', ')}`)
+  $.ui.invalidate('ui.render')
+}
+
+// The catalog's themes, without this plugin when the catalog lists it too.
+const themesOf = (data: unknown) => parseCatalog(data).filter(e => e.pluginId.split('@')[0] !== SELF)
+
+// The catalog from the store at once, then from the site when the stored copy is a day old or missing.
+async function loadCatalog($: EngineInterface, st: Show) {
+  const kept = (await $.store.get('catalog').catch(() => undefined)) as { at: number; data: unknown } | undefined
+  if (kept) {
+    st.catalog = themesOf(kept.data)
+  }
+  const now = await $.clock.now()
+  if (kept && now - kept.at < DAY && st.catalog.length > 0) {
+    return
+  }
+  try {
+    const r = await $.http.fetch(CATALOG_URL, { timeoutMs: 30000 })
+    const data = JSON.parse(r.text) as unknown
+    const fresh = themesOf(data)
+    if (!r.ok || fresh.length === 0) {
+      throw new Error(`status ${r.status}, ${fresh.length} themes`)
+    }
+    st.catalog = fresh
+    st.catalogNote = ''
+    await $.store.set('catalog', { at: now, data })
+  } catch (err) {
+    st.catalogNote = st.catalog.length ? '' : 'The theme catalog could not be read; try again later.'
+    await log($, `catalog: ${brief(String(err))}`)
+  }
+  $.ui.invalidate('ui.render')
+}
+
+// Turn every theme plugin off but the one named.
+async function others($: EngineInterface, st: Show, keep: string | undefined) {
+  for (const t of st.themes) {
+    if (t.enabled && t.id !== keep) {
+      await run($, ['plugin', 'disable', t.id, '--scope', t.scope])
+    }
+  }
+}
+
+function sceneLater(st: Show, pluginId: string, command: string, now: number) {
+  const [name = '', ...rest] = command.split(/\s+/)
+  st.scene = { pluginId, command: name, args: rest.join(' '), at: now }
+}
+
+// Whether the scene's command is listed as one of its own plugin's: no other command is ever run for a scene.
+async function isListed($: EngineInterface, scene: NonNullable<Show['scene']>) {
+  const owner = scene.pluginId.split('@')[0]
+  const listed = await $.command.list().catch(() => [])
+  return listed.some(
+    c => c.name === scene.command && c.source === 'plugin' && (!c.plugin || c.plugin.split('@')[0] === owner),
+  )
+}
+
+// A plugin of several scenes registers its command once it loads, and a fresh install of one draws nothing until a
+// scene is picked: so the scene waits for the command to be listed, every 2 seconds for 2 minutes at most.
+function watchScene($: EngineInterface, st: Show) {
+  let tries = 0
+  const timer = $.clock.every(2000, () => {
+    void (async () => {
+      const scene = st.scene
+      tries++
+      if (!scene || tries > 60) {
+        timer.cancel()
+        if (scene) {
+          st.scene = undefined
+          await log($, `scene gave up: /${scene.command} was never listed`)
+        }
+        return
+      }
+      if (await isListed($, scene)) {
+        timer.cancel()
+        await runScene($, st)
+      }
+    })()
+  })
+}
+
+async function runScene($: EngineInterface, st: Show) {
+  const scene = st.scene
+  if (!scene || !(await isListed($, scene))) {
+    return
+  }
+  st.scene = undefined
+  try {
+    await $.command.run({ command: scene.command, args: scene.args })
+    await log($, `scene: /${scene.command} ${scene.args}`)
+  } catch (err) {
+    await log($, `scene refused: ${brief(String(err))}`)
+  }
+}
+
+async function switchTo($: EngineInterface, st: Show, target: Theme | null, scene?: string) {
+  if (st.busy) {
+    return
+  }
+  st.busy = true
+  st.isOpen = false
+  st.note = target ? `Switching to ${target.label}...` : 'Turning themes off...'
+  $.ui.invalidate('ui.render')
+  await log($, `--- switch to ${target?.id ?? 'none'}${scene ? ` /${scene}` : ''}`)
+
+  const isAlone = target?.enabled === true && st.themes.every(t => t.id === target.id || !t.enabled)
+  let ok = true
+  if (target && scene && isAlone) {
+    // the plugin is the one drawing: its own command picks the scene, no reload needed
+    sceneLater(st, target.id, scene, await $.clock.now())
+    await runScene($, st)
+    if (st.scene) {
+      // not listed yet: the plugin is still loading
+      watchScene($, st)
+    }
+    st.busy = false
+    st.note = ''
+    await scan($, st)
+    return
+  }
+  await others($, st, target?.id)
+  if (target) {
+    ok = (await run($, ['plugin', 'install', target.id, '--scope', target.scope])).exitCode === 0
+    if (scene) {
+      sceneLater(st, target.id, scene, await $.clock.now())
+      watchScene($, st)
+    }
+  } else {
+    await $.theme.clear().catch(() => undefined)
+    ok = st.self ? (await run($, ['plugin', 'install', st.self.id, '--scope', st.self.scope])).exitCode === 0 : false
+  }
+
+  st.busy = false
+  await scan($, st)
+  st.note = !ok
+    ? 'Saved, but the reload did not start: start a new session to see it.'
+    : target
+      ? `${target.label} appears in 10 to 30 seconds.`
+      : 'Themes are off: the plain look returns in 10 to 30 seconds.'
+  $.ui.invalidate('ui.render')
+}
+
+// A catalog entry not installed yet: its marketplace added, its plugins installed, the others turned off.
+async function install($: EngineInterface, st: Show, entry: Entry) {
+  if (st.busy) {
+    return
+  }
+  st.busy = true
+  st.confirm = undefined
+  st.note = `Installing ${entry.name}...`
+  $.ui.invalidate('ui.render')
+  await log($, `--- install ${entry.slug} (${entry.pluginId})`)
+
+  await others($, st, entry.pluginId)
+  let ok = true
+  for (const step of entry.steps) {
+    if (step.kind === 'marketplace') {
+      const r = await run($, ['plugin', 'marketplace', 'add', step.source])
+      // a marketplace added before answers with an error that changes nothing
+      ok = r.exitCode === 0 || /already/i.test(`${r.stdout} ${r.stderr}`)
+    } else if (step.kind === 'install') {
+      let r = await run($, ['plugin', 'install', step.id, '--scope', 'user'])
+      if (r.exitCode !== 0 && entry.repo && !entry.steps.some(s => s.kind === 'marketplace')) {
+        await run($, ['plugin', 'marketplace', 'add', entry.repo])
+        r = await run($, ['plugin', 'install', step.id, '--scope', 'user'])
+      }
+      ok = r.exitCode === 0
+    }
+    if (!ok) {
+      break
+    }
+  }
+  if (ok && entry.scene) {
+    sceneLater(st, entry.pluginId, entry.scene, await $.clock.now())
+    watchScene($, st)
+  }
+
+  st.busy = false
+  await scan($, st)
+  st.note = ok ? `${entry.name} is installed and appears in 10 to 30 seconds.` : `${entry.name} did not install.`
+  $.ui.invalidate('ui.render')
+}
+
+// The picture a catalog entry shows: an SVG as it is, a small picture from its own bytes, a big one by its address.
+async function loadPreview($: EngineInterface, st: Show, entry: Entry) {
+  if (st.previews[entry.slug] || !entry.preview) {
+    return
+  }
+  st.previews[entry.slug] = { kind: 'loading' }
+  const url = entry.preview
+  const frame = (href: string) =>
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" width="320" height="180">` +
+    `<image href="${href.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}" x="0" y="0" width="320" height="180" ` +
+    `preserveAspectRatio="xMidYMid slice"/></svg>`
+  try {
+    if (/\.svg(\?|$)/i.test(url)) {
+      const r = await $.http.fetch(url, { timeoutMs: 30000 })
+      const at = r.text.indexOf('<svg')
+      if (!r.ok || at < 0 || r.text.length - at > 131072) {
+        throw new Error(`svg: status ${r.status}, ${r.text.length} characters`)
+      }
+      st.previews[entry.slug] = { kind: 'svg', source: r.text.slice(at), isRemote: false }
+    } else {
+      // the picture's own bytes: a small one as it is (a GIF keeps moving), a big one as a thumbnail of it
+      let bytes = ''
+      try {
+        // a GIF's first frame comes first: its first 4 MB are enough, and a fetch reads no more than 4 MiB
+        const range = /\.gif/i.test(url) ? { headers: { Range: 'bytes=0-3999999' } } : {}
+        const feed = $.http.stream(url, { timeoutMs: 60000, ...range }, { as: 'bytes' })
+        for await (const piece of feed) {
+          bytes += piece.base64 !== undefined ? atob(piece.base64) : piece.text
+        }
+      } catch (err) {
+        // past the 4 MiB a fetch reads, what came may still hold a first frame
+        await log($, `preview bytes ${entry.slug}: ${brief(String(err))}`)
+      }
+      const type = /\.gif/i.test(url) ? 'image/gif' : /\.jpe?g/i.test(url) ? 'image/jpeg' : 'image/png'
+      if (bytes.length > 0 && bytes.length <= MAX_BYTES) {
+        st.previews[entry.slug] = { kind: 'svg', source: frame(`data:${type};base64,${btoa(bytes)}`), isRemote: false }
+      } else {
+        const raw = new Uint8Array(bytes.length)
+        for (let i = 0; i < bytes.length; i++) {
+          raw[i] = bytes.charCodeAt(i)
+        }
+        const small = raw.length ? thumbnail(raw, MAX_BYTES - 6000) : undefined
+        if (!small) {
+          throw new Error(`no thumbnail from ${raw.length} bytes`)
+        }
+        let text = ''
+        for (let i = 0; i < small.length; i += 0x8000) {
+          text += String.fromCharCode(...small.subarray(i, i + 0x8000))
+        }
+        st.previews[entry.slug] = { kind: 'svg', source: frame(`data:image/png;base64,${btoa(text)}`), isRemote: false }
+      }
+    }
+  } catch (err) {
+    st.previews[entry.slug] = { kind: 'none' }
+    await log($, `preview ${entry.slug}: ${brief(String(err))}`)
+  }
+  $.ui.invalidate('ui.render')
+}
+
+function shown(st: Show) {
+  const q = st.query.toLowerCase()
+  const installed = new Set(st.themes.map(t => t.id))
+  return st.catalog.filter(
+    e =>
+      (st.filter === 'all' || installed.has(e.pluginId)) &&
+      (!q || `${e.name} ${e.author} ${e.description}`.toLowerCase().includes(q)),
+  )
+}
+
+async function openPane($: EngineInterface, st: Show) {
+  st.isOpen = false
+  $.ui.invalidate('ui.render')
+  await $.ui.open({ id: PANE, title: 'Theme Shelf', focus: true })
+  if (st.catalog.length === 0) {
+    await loadCatalog($, st)
+  }
+}
+
+export const register: Register = on => {
+  const st: Show = {
+    themes: [],
+    catalog: [],
+    catalogNote: '',
+    note: '',
+    busy: false,
+    isOpen: false,
+    page: 0,
+    query: '',
+    filter: 'all',
+    previews: {},
+  }
+
+  on('session.start', async ($, e, next) => {
+    await log($, 'session.start')
+    void (async () => {
+      await loadCatalog($, st)
+      await scan($, st)
+    })()
+    await $.command.register({ name: 'theme-shelf', description: 'Browse desktop themes and switch between them' })
+    return next(e)
+  })
+
+  on('command.run', { command: 'theme-shelf' }, async $ => {
+    await openPane($, st)
+    return { text: 'Theme Shelf opened.' }
+  })
+
+  // a theme drawn after a switch: the wait is over, the note goes, and a scene asked for is picked now
+  on('theme.set', async ($, e, next) => {
+    const result = await next(e)
+    if (!st.busy && st.note) {
+      st.note = ''
+      void scan($, st)
+    }
+    if (st.scene && !st.busy) {
+      const due = st.scene.at + 120000 > (await $.clock.now())
+      if (due) {
+        $.clock.after(1500, () => void runScene($, st))
+      } else {
+        st.scene = undefined
+      }
+    }
+    return result
+  }).catch(($, e, next) => next(e))
+
+  on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
+    if (e.surface !== 'desktop' || e.props.hasSurvey) {
+      return next(e)
+    }
+    const { Box, Button, Link, Text } = $.ui.resolve(e)
+    const current = st.themes.find(t => t.enabled)
+
+    return (
+      <Box flexDirection="column" width="100%" gap="sm">
+        <Box flexDirection="row" width="100%" alignItems="center" justifyContent="space-between">
+          <Box flexDirection="row" alignItems="center" gap="md">
+            <Button
+              key="shelf"
+              label={`Themes ${st.isOpen ? '▴' : '▾'}`}
+              onPress={() => {
+                st.isOpen = !st.isOpen
+                $.ui.invalidate('ui.render')
+              }}
+            />
+            <Text dimColor>{st.note || (current ? current.label : 'No theme')}</Text>
+          </Box>
+          <Box flexDirection="row" alignItems="center" gap="md">
+            <Button key="browse" label="Browse" onPress={() => void openPane($, st)} />
+            <Link key="marketplace" href={SITE} label="Marketplace ↗" />
+          </Box>
+        </Box>
+        {st.isOpen ? (
+          <Box flexDirection="row" flexWrap="wrap" gap="md">
+            {st.themes.map(t => (
+              <Button
+                key={`switch-${t.id}`}
+                label={t.enabled ? `● ${t.label}` : t.label}
+                onPress={() => void switchTo($, st, t)}
+              />
+            ))}
+            <Button key="switch-off" label="Off" onPress={() => void switchTo($, st, null)} />
+          </Box>
+        ) : null}
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => {
+    if (e.surface !== 'desktop') {
+      const { Text } = $.ui.resolve(e)
+      return <Text dimColor>Theme Shelf draws its themes in the desktop app.</Text>
+    }
+    const { Box, Button, Input, Link, Svg, Text } = $.ui.resolve(e)
+    const list = shown(st)
+    const pages = Math.max(1, Math.ceil(list.length / PER_PAGE))
+    st.page = Math.min(st.page, pages - 1)
+    const page = list.slice(st.page * PER_PAGE, st.page * PER_PAGE + PER_PAGE)
+    for (const entry of page) {
+      void loadPreview($, st, entry)
+    }
+    const installed = new Map(st.themes.map(t => [t.id, t]))
+    const go = (to: number) => {
+      st.page = to
+      $.ui.invalidate('ui.render')
+    }
+
+    const actions = (entry: Entry) => {
+      const theme = installed.get(entry.pluginId)
+      if (st.confirm === entry.slug) {
+        return (
+          <Box flexDirection="column" gap="xs">
+            <Text>
+              {`This installs ${entry.isOfficial ? "Anthropic's" : `${entry.author}'s`} code from ${
+                entry.repo ? `github.com/${entry.repo}` : entry.pluginId
+              } and turns it on.`}
+            </Text>
+            <Box flexDirection="row" gap="sm">
+              <Button key={`yes-${entry.slug}`} label="Install now" onPress={() => void install($, st, entry)} />
+              <Button
+                key={`no-${entry.slug}`}
+                label="Cancel"
+                onPress={() => {
+                  st.confirm = undefined
+                  $.ui.invalidate('ui.render')
+                }}
+              />
+            </Box>
+          </Box>
+        )
+      }
+      if (theme) {
+        const isOn = theme.enabled && !entry.scene
+        return (
+          <Button
+            key={`use-${entry.slug}`}
+            label={isOn ? '● In use' : 'Use'}
+            onPress={() => void switchTo($, st, theme, entry.scene)}
+          />
+        )
+      }
+      return (
+        <Button
+          key={`install-${entry.slug}`}
+          label="Install"
+          onPress={() => {
+            st.confirm = entry.slug
+            $.ui.invalidate('ui.render')
+          }}
+        />
+      )
+    }
+
+    const picture = (entry: Entry) => {
+      const p = st.previews[entry.slug]
+      if (!p || p.kind === 'loading') {
+        return <Text dimColor>Loading the preview...</Text>
+      }
+      if (p.kind === 'none') {
+        return <Text dimColor>No preview.</Text>
+      }
+      return p.isRemote ? (
+        <Svg key={`pic-${entry.slug}`} source={p.source} alt={`${entry.name} preview`} width={320} height={180} isInteractive />
+      ) : (
+        <Svg key={`pic-${entry.slug}`} source={p.source} alt={`${entry.name} preview`} width={320} height={180} />
+      )
+    }
+
+    return (
+      <Box flexDirection="column" gap="md" padding="sm">
+        <Box flexDirection="row" alignItems="center" gap="sm" flexWrap="wrap">
+          <Button
+            key="filter-all"
+            label={st.filter === 'all' ? `● All (${st.catalog.length})` : `All (${st.catalog.length})`}
+            onPress={() => {
+              st.filter = 'all'
+              st.page = 0
+              $.ui.invalidate('ui.render')
+            }}
+          />
+          <Button
+            key="filter-installed"
+            label={st.filter === 'installed' ? '● Installed' : 'Installed'}
+            onPress={() => {
+              st.filter = 'installed'
+              st.page = 0
+              $.ui.invalidate('ui.render')
+            }}
+          />
+          <Input
+            key="search"
+            placeholder="Search themes"
+            value={st.query}
+            submitLabel="Search"
+            onSubmit={value => {
+              st.query = value.trim()
+              st.page = 0
+              $.ui.invalidate('ui.render')
+            }}
+          />
+        </Box>
+        {st.note ? <Text dimColor>{st.note}</Text> : null}
+        {st.catalogNote ? <Text dimColor>{st.catalogNote}</Text> : null}
+        {page.map(entry => (
+          <Box key={`card-${entry.slug}`} flexDirection="column" gap="xs" borderStyle="round" padding="sm">
+            <Box flexDirection="row" justifyContent="space-between" gap="sm">
+              <Text weight="semibold">{entry.name}</Text>
+              <Text dimColor>{`${entry.isOfficial ? 'Anthropic' : entry.author}${
+                entry.appearance && entry.appearance !== 'both' ? ` · ${entry.appearance}` : ''
+              }`}</Text>
+            </Box>
+            {picture(entry)}
+            <Text dimColor wrap="wrap" maxLines={3}>
+              {cut(entry.description, 240)}
+            </Text>
+            <Box flexDirection="row" alignItems="center" gap="md" flexWrap="wrap">
+              {actions(entry)}
+              {entry.preview ? <Link key={`see-${entry.slug}`} href={entry.preview} label="Preview ↗" /> : null}
+              {entry.repo ? <Link key={`repo-${entry.slug}`} href={`https://github.com/${entry.repo}`} label="Repo ↗" /> : null}
+            </Box>
+          </Box>
+        ))}
+        {list.length === 0 && !st.catalogNote ? <Text dimColor>No theme matches.</Text> : null}
+        <Box flexDirection="row" alignItems="center" gap="md">
+          <Button key="prev" label="‹ Prev" onPress={() => go(Math.max(0, st.page - 1))} />
+          <Text dimColor>{`Page ${st.page + 1} of ${pages}`}</Text>
+          <Button key="next" label="Next ›" onPress={() => go(Math.min(pages - 1, st.page + 1))} />
+        </Box>
+      </Box>
+    )
+  })
+}
+

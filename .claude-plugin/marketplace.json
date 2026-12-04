@@ -1,0 +1,6 @@
+{
+  "name": "theme-shelf",
+  "owner": { "name": "guinea19820623-star" },
+  "description": "Claude Desktop 主題書架：一次一個主題、同一個對話裡切換 / Theme Shelf: switch between desktop themes in the same session",
+  "plugins": [{ "name": "theme-shelf", "source": "./" }]
+}

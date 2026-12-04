@@ -1,0 +1,16 @@
+{
+  "name": "theme-shelf",
+  "version": "1.0.0",
+  "description": "主題書架：一次只開一個桌面主題，在同一個對話裡切換；Browse 看 buildwithclaude.com 的主題預覽，確認後才安裝。One desktop theme at a time, switched in the same session: a Themes button lists your installed theme plugins, Browse shows the buildwithclaude.com themes with previews and installs one only after asking.",
+  "author": {
+    "name": "guinea19820623-star",
+    "url": "https://github.com/guinea19820623-star"
+  },
+  "homepage": "https://github.com/guinea19820623-star/theme-shelf",
+  "repository": "https://github.com/guinea19820623-star/theme-shelf",
+  "license": "MIT",
+  "network": {
+    "hosts": ["raw.githubusercontent.com", "buildwithclaude.com"]
+  },
+  "keywords": ["theme", "themes", "switcher", "desktop", "backdrop"]
+}
