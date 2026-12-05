@@ -38,7 +38,8 @@ type Ran = { exitCode: number | null; stdout: string; stderr: string }
 const SELF = 'theme-shelf'
 const PANE = 'theme-shelf'
 const PER_PAGE = 6
-const DAY = 24 * 60 * 60 * 1000
+const HOUR = 60 * 60 * 1000
+const DAY = 24 * HOUR
 // The biggest picture drawn from its own bytes: an Svg holds 131072 characters, base64 is 4 for 3.
 const MAX_BYTES = 96000
 
@@ -128,14 +129,15 @@ async function scan($: EngineInterface, st: Show) {
 // The catalog's themes, without this plugin when the catalog lists it too.
 const themesOf = (data: unknown) => parseCatalog(data).filter(e => e.pluginId.split('@')[0] !== SELF)
 
-// The catalog from the store at once, then from the site when the stored copy is a day old or missing.
-async function loadCatalog($: EngineInterface, st: Show) {
+// The catalog from the store at once, then from the site when the stored copy is older than maxAge or missing:
+// a day at a session start, an hour when Browse opens, so a theme the site has just added shows up the same day.
+async function loadCatalog($: EngineInterface, st: Show, maxAge = DAY) {
   const kept = (await $.store.get('catalog').catch(() => undefined)) as { at: number; data: unknown } | undefined
   if (kept) {
     st.catalog = themesOf(kept.data)
   }
   const now = await $.clock.now()
-  if (kept && now - kept.at < DAY && st.catalog.length > 0) {
+  if (kept && now - kept.at < maxAge && st.catalog.length > 0) {
     return
   }
   try {
@@ -433,9 +435,7 @@ async function openPane($: EngineInterface, st: Show) {
   st.isOpen = false
   $.ui.invalidate('ui.render')
   await $.ui.open({ id: PANE, title: 'Theme Shelf', focus: true })
-  if (st.catalog.length === 0) {
-    await loadCatalog($, st)
-  }
+  await loadCatalog($, st, HOUR)
 }
 
 export const register: Register = on => {

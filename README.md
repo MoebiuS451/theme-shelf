@@ -37,7 +37,7 @@ The app draws no picture from another address, so the pane draws each preview fr
 
 - `claude plugin list`, `disable` and `install` for the switch, `uninstall` for **Remove**, and for **Install** also `claude plugin marketplace add`, as the theme's catalog entry lists them. A theme is someone else's code: look at its repository first (the card links to it).
 - An entry is offered only when its install steps hold nothing but a marketplace source, a plugin id or a scene name; a scene command runs only when the theme's own plugin lists it.
-- Network: the catalog (buildwithclaude.com's public `themes.json`, read once a day and kept for offline use) and the previews of the cards you look at.
+- Network: the catalog (buildwithclaude.com's public `themes.json`, read again when Browse opens and the copy kept is an hour old (else once a day), and kept for offline use) and the previews of the cards you look at.
 - It never calls the model and never reads your conversation or your files. A short log of the last 200 steps is kept in the plugin's own store, for when a switch does not happen.
 - A theme loaded as a dev mod or with `--plugin-dir` is not an installed plugin: the shelf cannot turn it off, and the session that loads it keeps drawing it.
 - A switcher that draws themes itself, such as VibeSwitch or Backdrop Picker, counts as a theme here: picking another theme turns it off, and picking it turns it back on.

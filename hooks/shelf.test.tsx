@@ -336,6 +336,21 @@ test('a command of the same name that is not the plugin own is never run for a s
   await ui.unmount()
 })
 
+test('Browse reads the catalog again once the copy kept is an hour old, not sooner', async ($, on) => {
+  const w = await world($, on)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'browse' })
+  const first = (w.store.get('catalog') as any)?.at
+  expect(first).toBeDefined()
+  await w.clock.advance(30 * 60 * 1000)
+  await ui.press({ key: 'browse' })
+  expect((w.store.get('catalog') as any)?.at).toBe(first)
+  await w.clock.advance(60 * 60 * 1000)
+  await ui.press({ key: 'browse' })
+  expect((w.store.get('catalog') as any)?.at).toBeGreaterThan(first)
+  await ui.unmount()
+})
+
 test('the catalog is kept in the store, and the pane lists neither this plugin nor an unsafe entry', async ($, on) => {
   const w = await world($, on)
   const ui = await $.ui.mount(PANE)
