@@ -31,6 +31,8 @@ type Show = {
   scene?: { pluginId: string; command: string; args: string; at: number }
   // the band's Remove: the themes picked to remove, and whether it is asking Yes or No
   removing?: { picked: string[]; isAsking: boolean }
+  // whether this load of the plugin has read the catalog from the site for the pane
+  isFresh?: boolean
 }
 type Listed = { id?: string; scope?: string; enabled?: boolean; installPath?: string; readFromFolder?: string }
 type Ran = { exitCode: number | null; stdout: string; stderr: string }
@@ -38,8 +40,7 @@ type Ran = { exitCode: number | null; stdout: string; stderr: string }
 const SELF = 'theme-shelf'
 const PANE = 'theme-shelf'
 const PER_PAGE = 6
-const HOUR = 60 * 60 * 1000
-const DAY = 24 * HOUR
+const DAY = 24 * 60 * 60 * 1000
 // The biggest picture drawn from its own bytes: an Svg holds 131072 characters, base64 is 4 for 3.
 const MAX_BYTES = 96000
 
@@ -130,7 +131,7 @@ async function scan($: EngineInterface, st: Show) {
 const themesOf = (data: unknown) => parseCatalog(data).filter(e => e.pluginId.split('@')[0] !== SELF)
 
 // The catalog from the store at once, then from the site when the stored copy is older than maxAge or missing:
-// a day at a session start, an hour when Browse opens, so a theme the site has just added shows up the same day.
+// a day at a session start, and always when Browse opens, so a theme the site has just added shows up at once.
 async function loadCatalog($: EngineInterface, st: Show, maxAge = DAY) {
   const kept = (await $.store.get('catalog').catch(() => undefined)) as { at: number; data: unknown } | undefined
   if (kept) {
@@ -434,8 +435,10 @@ function shown(st: Show) {
 async function openPane($: EngineInterface, st: Show) {
   st.isOpen = false
   $.ui.invalidate('ui.render')
+  st.isFresh = true
   await $.ui.open({ id: PANE, title: 'Theme Shelf', focus: true })
-  await loadCatalog($, st, HOUR)
+  // the stored list draws at once; the site's latest replaces it a moment later
+  await loadCatalog($, st, 0)
 }
 
 export const register: Register = on => {
@@ -612,6 +615,11 @@ export const register: Register = on => {
       return <Text dimColor>Theme Shelf draws its themes in the desktop app.</Text>
     }
     const { Box, Button, Input, Link, Svg, Text } = $.ui.resolve(e)
+    if (!st.isFresh) {
+      // a pane left open across a reload: it reads the site's latest once too, as a Browse press does
+      st.isFresh = true
+      void loadCatalog($, st, 0)
+    }
     const list = shown(st)
     const pages = Math.max(1, Math.ceil(list.length / PER_PAGE))
     st.page = Math.min(st.page, pages - 1)
