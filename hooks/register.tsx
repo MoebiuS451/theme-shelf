@@ -29,6 +29,8 @@ type Show = {
   confirm?: string
   previews: Record<string, Preview>
   scene?: { pluginId: string; command: string; args: string; at: number }
+  // the band's Remove: the themes picked to remove, and whether it is asking Yes or No
+  removing?: { picked: string[]; isAsking: boolean }
 }
 type Listed = { id?: string; scope?: string; enabled?: boolean; installPath?: string; readFromFolder?: string }
 type Ran = { exitCode: number | null; stdout: string; stderr: string }
@@ -311,6 +313,53 @@ async function install($: EngineInterface, st: Show, entry: Entry) {
   $.ui.invalidate('ui.render')
 }
 
+// The band's Remove, after its Yes: each theme picked is uninstalled, its saved data with it.
+async function removeThemes($: EngineInterface, st: Show, ids: readonly string[]) {
+  if (st.busy) {
+    return
+  }
+  st.busy = true
+  st.removing = undefined
+  st.isOpen = false
+  st.note = 'Removing...'
+  $.ui.invalidate('ui.render')
+  await log($, `--- remove ${ids.join(', ')}`)
+
+  // what is installed now: a theme already gone is skipped, and only a theme plugin is ever removed
+  await scan($, st)
+  const gone: string[] = []
+  const failed: string[] = []
+  let wasOn = false
+  for (const id of ids) {
+    const t = st.themes.find(x => x.id === id)
+    if (!t) {
+      continue
+    }
+    wasOn ||= t.enabled
+    const r = await run($, ['plugin', 'uninstall', t.id, '--scope', t.scope])
+    ;(r.exitCode === 0 ? gone : failed).push(t.label)
+  }
+  if (wasOn && gone.length > 0) {
+    await $.theme.clear().catch(() => undefined)
+  }
+
+  st.busy = false
+  await scan($, st)
+  const note = failed.length
+    ? `Could not remove ${failed.join(', ')}.`
+    : gone.length
+      ? `Removed ${gone.join(', ')}.`
+      : 'Nothing to remove.'
+  st.note = note
+  $.ui.invalidate('ui.render')
+  $.clock.after(8000, () => {
+    if (st.note === note) {
+      st.note = ''
+      $.ui.invalidate('ui.render')
+    }
+  })
+}
+
 // The picture a catalog entry shows: an SVG as it is, a small picture from its own bytes, a big one by its address.
 async function loadPreview($: EngineInterface, st: Show, entry: Entry) {
   if (st.previews[entry.slug] || !entry.preview) {
@@ -442,6 +491,7 @@ export const register: Register = on => {
     }
     const { Box, Button, Link, Text } = $.ui.resolve(e)
     const current = st.themes.find(t => t.enabled)
+    const removing = st.removing
 
     return (
       <Box flexDirection="column" width="100%" gap="sm">
@@ -452,6 +502,7 @@ export const register: Register = on => {
               label={`Themes ${st.isOpen ? '▴' : '▾'}`}
               onPress={() => {
                 st.isOpen = !st.isOpen
+                st.removing = undefined
                 $.ui.invalidate('ui.render')
               }}
             />
@@ -462,7 +513,7 @@ export const register: Register = on => {
             <Link key="marketplace" href={SITE} label="Marketplace ↗" />
           </Box>
         </Box>
-        {st.isOpen ? (
+        {st.isOpen ? removing ? removeRows() : (
           <Box flexDirection="row" flexWrap="wrap" gap="md">
             {st.themes.map(t => (
               <Button
@@ -472,10 +523,87 @@ export const register: Register = on => {
               />
             ))}
             <Button key="switch-off" label="Off" onPress={() => void switchTo($, st, null)} />
+            {st.themes.length > 0 ? (
+              <Button
+                key="remove"
+                label="Remove"
+                dimColor
+                onPress={() => {
+                  st.removing = { picked: [], isAsking: false }
+                  $.ui.invalidate('ui.render')
+                }}
+              />
+            ) : null}
           </Box>
         ) : null}
       </Box>
     )
+
+    // Remove: a check box on each theme, then a question that names them, and only Yes uninstalls
+    function removeRows() {
+      const picked = st.themes.filter(t => removing!.picked.includes(t.id))
+      const cancel = () => {
+        st.removing = undefined
+        $.ui.invalidate('ui.render')
+      }
+      if (removing!.isAsking && picked.length > 0) {
+        return (
+          <Box flexDirection="column" gap="sm">
+            <Text>
+              {`Remove ${picked.map(t => t.label).join(', ')}? Each is uninstalled with its saved settings, and can be installed again later.`}
+            </Text>
+            <Box flexDirection="row" gap="md">
+              <Button
+                key="remove-yes"
+                label="Yes"
+                variant="primary"
+                onPress={() => void removeThemes($, st, picked.map(t => t.id))}
+              />
+              <Button key="remove-no" label="No" onPress={cancel} />
+            </Box>
+          </Box>
+        )
+      }
+      return (
+        <Box flexDirection="column" gap="sm">
+          <Text dimColor>Pick the themes to remove.</Text>
+          <Box flexDirection="row" flexWrap="wrap" gap="md">
+            {st.themes.map(t => {
+              const isPicked = removing!.picked.includes(t.id)
+              return (
+                <Button
+                  key={`pick-${t.id}`}
+                  label={`${isPicked ? '☑' : '☐'} ${t.label}`}
+                  onPress={() => {
+                    const now = st.removing
+                    if (now) {
+                      now.picked = isPicked ? now.picked.filter(id => id !== t.id) : [...now.picked, t.id]
+                      $.ui.invalidate('ui.render')
+                    }
+                  }}
+                />
+              )
+            })}
+          </Box>
+          <Box flexDirection="row" gap="md">
+            {picked.length > 0 ? (
+              <Button
+                key="remove-next"
+                label={`Remove (${picked.length})`}
+                variant="primary"
+                onPress={() => {
+                  if (st.removing) {
+                    st.removing.isAsking = true
+                    $.ui.invalidate('ui.render')
+                  }
+                }}
+              />
+            ) : null}
+            <Button key="remove-cancel" label="Cancel" onPress={cancel} />
+          </Box>
+        </Box>
+      )
+    }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => {

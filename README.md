@@ -5,6 +5,7 @@ Keep one Claude Code desktop theme on at a time, and switch between them without
 ![Theme Shelf: the Themes list above the prompt and the Browse pane](docs/preview.png)
 
 - **Themes ▾** above the prompt lists the theme plugins you have installed. Pick one, and every other theme plugin is turned off and the one you picked comes up in the same session, usually within 10 to 30 seconds. **Off** turns them all off.
+- **Remove** in the same list: tick the themes you no longer want, and **Yes** uninstalls them with their saved settings. Nothing goes before that Yes, and a theme removed can be installed again later (Browse lists most of them).
 - **Browse** opens a pane with the desktop themes listed on [buildwithclaude.com/themes](https://buildwithclaude.com/themes): previews, search, an **Installed** filter, and an **Install** button that says whose code it installs and asks before it does anything. A theme you have already shows **Use** instead.
 - **Marketplace ↗** opens [buildwithclaude.com](https://buildwithclaude.com) in your browser, for everything else the site lists.
 - `/theme-shelf` opens the pane too.
@@ -34,7 +35,7 @@ The app draws no picture from another address, so the pane draws each preview fr
 
 ## What it runs
 
-- `claude plugin list`, `disable` and `install` for the switch, and for **Install** also `claude plugin marketplace add`, as the theme's catalog entry lists them. A theme is someone else's code: look at its repository first (the card links to it).
+- `claude plugin list`, `disable` and `install` for the switch, `uninstall` for **Remove**, and for **Install** also `claude plugin marketplace add`, as the theme's catalog entry lists them. A theme is someone else's code: look at its repository first (the card links to it).
 - An entry is offered only when its install steps hold nothing but a marketplace source, a plugin id or a scene name; a scene command runs only when the theme's own plugin lists it.
 - Network: the catalog (buildwithclaude.com's public `themes.json`, read once a day and kept for offline use) and the previews of the cards you look at.
 - It never calls the model and never reads your conversation or your files. A short log of the last 200 steps is kept in the plugin's own store, for when a switch does not happen.
@@ -50,6 +51,7 @@ Tested in the Claude desktop app on Windows 11.
 讓 Claude Code 桌面版一次只開一個主題，而且在同一個對話裡切換，不必開新對話。
 
 - 輸入框上方的 **Themes ▾**：列出已安裝的主題外掛，點一個就停用其他主題、換上它（通常 10～30 秒），**Off** 全部關掉。
+- 同一排的 **Remove**：勾選要下架的主題，按 **Yes** 才移除（連同它存的設定），之後想要可以再裝回來（大多數在 Browse 裡找得到）。
 - **Browse**：打開側邊面板，看 buildwithclaude.com 上的桌面主題（預覽、搜尋、只看已安裝），**Install** 會先說明要安裝誰的程式碼，確認後才安裝；已經有的主題顯示 **Use**。
 - **Marketplace ↗**：用瀏覽器打開 buildwithclaude.com。
 - 輸入 `/theme-shelf` 也能打開面板。
@@ -60,7 +62,7 @@ Tested in the Claude desktop app on Windows 11.
 
 每次切換前會先重新讀一次開著哪些主題，別的對話開的主題也會一起關掉。用開發模式（dev mod、--plugin-dir）載入的主題不是安裝的外掛，書架關不掉它，那個對話會一直畫它。
 
-它會執行的只有 `claude plugin` 的 list、disable、install、marketplace add；不呼叫模型，不讀對話或檔案。
+它會執行的只有 `claude plugin` 的 list、disable、install、uninstall、marketplace add；不呼叫模型，不讀對話或檔案。
 
 ## License
 

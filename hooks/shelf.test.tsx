@@ -231,6 +231,47 @@ test('picking the theme that alone is on turns it off and on again, for a reload
   await ui.unmount()
 })
 
+test('Remove picks themes, asks with their names, and uninstalls only those after Yes', async ($, on) => {
+  const w = await world($, on)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'shelf' })
+  await ui.press({ key: 'remove' })
+  // no theme picked: nothing to go on with but Cancel
+  expect(await ui.find({ key: 'remove-next' } as any)).toBeUndefined()
+  expect(await ui.find({ key: 'switch-off' } as any)).toBeUndefined()
+  await ui.press({ key: 'pick-taiwan-magpie-theme@taiwan-magpie-theme' })
+  await ui.press({ key: 'pick-aurora-curtains-theme@aurora-curtains-theme' })
+  await ui.press({ key: 'pick-aurora-curtains-theme@aurora-curtains-theme' })
+  const picked = (await ui.find({ key: 'pick-taiwan-magpie-theme@taiwan-magpie-theme' } as any)) as any
+  expect(picked?.props?.label).toBe('☑ Taiwan Blue Magpie')
+  // the plugins that are no theme are never offered
+  expect(await ui.find({ key: 'pick-notes@notes' } as any)).toBeUndefined()
+  expect(await ui.find({ key: 'pick-theme-shelf@theme-shelf' } as any)).toBeUndefined()
+  await ui.press({ key: 'remove-next' })
+  const asked = JSON.stringify(await ui.drawn())
+  expect(asked).toContain('Remove Taiwan Blue Magpie?')
+  expect(asked).not.toContain('Aurora Curtains,')
+  expect(w.ran.some(r => r.includes('uninstall'))).toBe(false)
+  await ui.press({ key: 'remove-yes' })
+  expect(w.ran).toContain(`${EXE} plugin uninstall taiwan-magpie-theme@taiwan-magpie-theme --scope user`)
+  expect(w.ran.filter(r => r.includes('uninstall'))).toHaveLength(1)
+  expect(JSON.stringify(await ui.drawn())).toContain('Removed Taiwan Blue Magpie.')
+  await ui.unmount()
+})
+
+test('No at the question removes nothing and goes back to the list', async ($, on) => {
+  const w = await world($, on)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'shelf' })
+  await ui.press({ key: 'remove' })
+  await ui.press({ key: 'pick-aurora-curtains-theme@aurora-curtains-theme' })
+  await ui.press({ key: 'remove-next' })
+  await ui.press({ key: 'remove-no' })
+  expect(w.ran.some(r => r.includes('uninstall'))).toBe(false)
+  expect(await ui.find({ key: 'switch-off' } as any)).toBeDefined()
+  await ui.unmount()
+})
+
 test('Off turns every theme off and installs this plugin again for the reload', async ($, on) => {
   const w = await world($, on)
   const ui = await $.ui.mount(BAND)
