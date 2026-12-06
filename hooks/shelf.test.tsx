@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { parseCatalog, stepsOf } from './catalog'
+import { withScheme } from './register'
 import { decodePng, encodePng, shrink } from './thumb'
 
 const BAND = { plugin: 'theme-shelf', surface: 'desktop', component: 'AbovePrompt', props: {} } as any
@@ -84,10 +85,12 @@ const CATALOG = [
 
 const KOI_COMMAND = { name: 'custom-theme', description: 'Pick a theme', source: 'plugin', plugin: 'theme-examples' }
 
-const world = async ($: any, on: any, listedOver?: any[], commandsListed: any[] = []) => {
+const world = async ($: any, on: any, listedOver?: any[], commandsListed: any[] = [], kept: Record<string, unknown> = {}) => {
   const ran: string[] = []
   const commands: string[] = []
-  const store = new Map<string, unknown>()
+  const sets: any[] = []
+  let cleared = 0
+  const store = new Map<string, unknown>(Object.entries(kept))
   const files = new Map<string, string>([
     ['/p/aurora/hooks/hooks.json', '{ "modules": ["./register.tsx"] }'],
     ['/p/aurora/hooks/register.tsx', 'await $.theme.set({ backdrop: { scene: "aurora" } })'],
@@ -110,7 +113,14 @@ const world = async ($: any, on: any, listedOver?: any[], commandsListed: any[] 
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'theme-shelf' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('theme.clear', () => ({ value: { isDrawn: false, reason: 'cleared' } }))
+  on('theme.clear', () => {
+    cleared++
+    return { value: { isDrawn: false, reason: 'cleared' } }
+  })
+  on('theme.set', (_: unknown, e: any) => {
+    sets.push(e)
+    return { value: { isDrawn: true, requestId: `r${sets.length}` } }
+  })
   on('env.get', () => ({ value: EXE }))
   on('store.get', (_: unknown, e: any) => ({ value: store.get(e.key) }))
   on('store.set', (_: unknown, e: any) => {
@@ -141,7 +151,7 @@ const world = async ($: any, on: any, listedOver?: any[], commandsListed: any[] 
     return { text: 'ran' }
   })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  return { ran, commands, store, clock }
+  return { ran, commands, store, clock, sets, cleared: () => cleared }
 }
 
 test('the catalog keeps desktop themes and turns their slash commands into steps', () => {
@@ -411,4 +421,54 @@ test('a scene installed fresh waits for its command to be listed, then picks it'
   await w.clock.advance(10000)
   expect(w.commands).toEqual(['custom-theme koi-mosaic'])
   await ui.unmount()
+})
+
+const ALONE = [{ id: 'theme-shelf@theme-shelf', scope: 'user', enabled: true, readFromFolder: '/p/self' }]
+
+test('the band shows System, Light and Dark left of Browse, System bright until another is picked', async ($, on) => {
+  await world($, on)
+  const ui = await $.ui.mount(BAND)
+  expect(((await ui.find({ key: 'scheme-system' } as any)) as any)?.props?.dimColor).toBe(false)
+  expect(((await ui.find({ key: 'scheme-dark' } as any)) as any)?.props?.dimColor).toBe(true)
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn.indexOf('scheme-dark')).toBeLessThan(drawn.indexOf('"browse"'))
+  await ui.unmount()
+})
+
+test('a scheme picked is laid over what a theme asks, and System leaves it as asked', () => {
+  const asked = { backdrop: { scene: 'aurora' }, overrideColorScheme: 'light' as const }
+  expect(withScheme(asked, 'dark')).toEqual({ backdrop: { scene: 'aurora' }, overrideColorScheme: 'dark' })
+  const plain = { backdrop: { scene: 'aurora' } } as { backdrop: unknown; overrideColorScheme?: 'light' | 'dark' }
+  expect(withScheme(plain, 'light')).toEqual({ backdrop: { scene: 'aurora' }, overrideColorScheme: 'light' })
+  expect(withScheme(asked, 'system')).toBe(asked)
+})
+
+test('Dark with a theme on is kept and installs that theme again, for a reload that draws it dark', async ($, on) => {
+  const w = await world($, on)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'scheme-dark' })
+  expect(w.store.get('scheme')).toBe('dark')
+  expect(w.ran).toContain(`${EXE} plugin install aurora-curtains-theme@aurora-curtains-theme --scope user`)
+  expect(((await ui.find({ key: 'scheme-dark' } as any)) as any)?.props?.dimColor).toBe(false)
+  // this plugin draws nothing of its own over a theme plugin's
+  expect(w.sets).toEqual([])
+  await ui.unmount()
+})
+
+test('with no theme on, Light sets the mode alone at once, and System clears it', async ($, on) => {
+  const w = await world($, on, ALONE)
+  const ui = await $.ui.mount(BAND)
+  await ui.press({ key: 'scheme-light' })
+  expect(w.sets.at(-1)).toEqual({ overrideColorScheme: 'light' })
+  expect(w.ran.some(r => r.includes('plugin install'))).toBe(false)
+  await ui.press({ key: 'scheme-system' })
+  expect(w.cleared()).toBe(1)
+  expect(w.store.get('scheme')).toBe('system')
+  await ui.unmount()
+})
+
+test('a scheme kept from an earlier session is drawn at the start when no theme is on', async ($, on) => {
+  const w = await world($, on, ALONE, [], { scheme: 'dark' })
+  await w.clock.settle()
+  expect(w.sets).toContainEqual({ overrideColorScheme: 'dark' })
 })

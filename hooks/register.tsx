@@ -15,6 +15,8 @@ import { thumbnail } from './thumb'
 type Theme = { id: string; label: string; scope: string; enabled: boolean }
 type Preview = { kind: 'loading' } | { kind: 'svg'; source: string; isRemote: boolean } | { kind: 'none' }
 type Filter = 'all' | 'installed'
+// The band's color scheme buttons: the person's own mode, or light or dark forced on every theme drawn
+type Scheme = 'system' | 'light' | 'dark'
 type Show = {
   themes: Theme[]
   self?: { id: string; scope: string }
@@ -33,6 +35,9 @@ type Show = {
   removing?: { picked: string[]; isAsking: boolean }
   // whether this load of the plugin has read the catalog from the site for the pane
   isFresh?: boolean
+  scheme: Scheme
+  // whether the theme standing is this plugin's own, set for a scheme while no theme plugin is on
+  isOwnScheme?: boolean
 }
 type Listed = { id?: string; scope?: string; enabled?: boolean; installPath?: string; readFromFolder?: string }
 type Ran = { exitCode: number | null; stdout: string; stderr: string }
@@ -217,6 +222,72 @@ async function runScene($: EngineInterface, st: Show) {
   } catch (err) {
     await log($, `scene refused: ${brief(String(err))}`)
   }
+}
+
+const SCHEMES: { id: Scheme; glyph: string; name: string }[] = [
+  { id: 'system', glyph: '◐', name: 'System' },
+  { id: 'light', glyph: '☀', name: 'Light' },
+  { id: 'dark', glyph: '☾', name: 'Dark' },
+]
+
+// What a theme asks, with the scheme picked on the band laid over it; System leaves it as asked.
+export const withScheme = <T extends { overrideColorScheme?: 'light' | 'dark' }>(e: T, scheme: Scheme): T =>
+  scheme === 'system' ? e : { ...e, overrideColorScheme: scheme }
+
+const isScheme = (v: unknown): v is Scheme => v === 'system' || v === 'light' || v === 'dark'
+
+// A scheme picked: kept across sessions, then drawn. A theme plugin on is installed again, as a switch does, so it
+// draws itself afresh through the theme.set hook that forces the mode; with none on, this plugin sets a theme of the
+// mode alone, and System clears it.
+async function setScheme($: EngineInterface, st: Show, scheme: Scheme) {
+  if (st.busy) {
+    return
+  }
+  st.scheme = scheme
+  await $.store.set('scheme', scheme).catch(() => undefined)
+  await log($, `--- scheme ${scheme}`)
+  $.ui.invalidate('ui.render')
+  await setAppTheme($, scheme)
+  const current = st.themes.find(t => t.enabled)
+  if (current) {
+    await switchTo($, st, current)
+    return
+  }
+  await drawScheme($, st)
+}
+
+// EXPERIMENT: the app's own theme row of /config, if it takes the mode picked. Logged either way.
+async function setAppTheme($: EngineInterface, scheme: Scheme) {
+  try {
+    const row = (await $.config.list()).find(r => r.key === 'theme')
+    await log($, `config theme row: ${brief(JSON.stringify(row ?? null), 400)}`)
+    if (!row) {
+      return
+    }
+    const want = scheme === 'system' ? ['auto', 'system'] : [scheme]
+    const value = row.options?.find(o => want.includes(o))
+    if (!value) {
+      await log($, `config theme: no option for ${scheme}`)
+      return
+    }
+    const r = await $.config.set({ key: 'theme', value })
+    await log($, `config theme set ${value}: ${brief(JSON.stringify(r), 200)}`)
+  } catch (err) {
+    await log($, `config theme failed: ${brief(String(err))}`)
+  }
+}
+
+// With no theme plugin on: the mode alone, or nothing for System. Never clears a theme another plugin set.
+async function drawScheme($: EngineInterface, st: Show) {
+  if (st.scheme === 'system') {
+    if (st.isOwnScheme) {
+      st.isOwnScheme = false
+      await $.theme.clear().catch(() => undefined)
+    }
+    return
+  }
+  const r = await $.theme.set({ overrideColorScheme: st.scheme }).catch(() => undefined)
+  st.isOwnScheme = r?.isDrawn === true
 }
 
 async function switchTo($: EngineInterface, st: Show, picked: Theme | null, scene?: string) {
@@ -453,13 +524,22 @@ export const register: Register = on => {
     query: '',
     filter: 'all',
     previews: {},
+    scheme: 'system',
   }
 
   on('session.start', async ($, e, next) => {
     await log($, 'session.start')
+    // the scheme is known before any theme draws through the hook
+    const kept = await $.store.get('scheme').catch(() => undefined)
+    if (isScheme(kept)) {
+      st.scheme = kept
+    }
     void (async () => {
       await loadCatalog($, st)
       await scan($, st)
+      if (st.scheme !== 'system' && !st.themes.some(t => t.enabled)) {
+        await drawScheme($, st)
+      }
     })()
     await $.command.register({ name: 'theme-shelf', description: 'Browse desktop themes and switch between them' })
     return next(e)
@@ -472,7 +552,10 @@ export const register: Register = on => {
 
   // a theme drawn after a switch: the wait is over, the note goes, and a scene asked for is picked now
   on('theme.set', async ($, e, next) => {
-    const result = await next(e)
+    // a scheme picked on the band holds for every theme drawn, whichever plugin draws it
+    const sent = withScheme(e, st.scheme)
+    const result = await next(sent)
+    await log($, `theme.set seen: asked ${e.overrideColorScheme ?? 'none'}, sent ${sent.overrideColorScheme ?? 'none'}, result ${brief(JSON.stringify(result), 160)}`)
     if (!st.busy && st.note) {
       st.note = ''
       void scan($, st)
@@ -512,6 +595,17 @@ export const register: Register = on => {
             <Text dimColor>{st.note || (current ? current.label : 'No theme')}</Text>
           </Box>
           <Box flexDirection="row" alignItems="center" gap="md">
+            <Box flexDirection="row" alignItems="center">
+              {SCHEMES.map(s => (
+                <Button
+                  key={`scheme-${s.id}`}
+                  label={s.glyph}
+                  plain
+                  dimColor={st.scheme !== s.id}
+                  onPress={() => void setScheme($, st, s.id)}
+                />
+              ))}
+            </Box>
             <Button key="browse" label="Browse" onPress={() => void openPane($, st)} />
             <Link key="marketplace" href={SITE} label="Marketplace ↗" />
           </Box>
